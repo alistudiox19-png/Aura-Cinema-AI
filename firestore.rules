@@ -1,0 +1,77 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Valdiation Blueprints ---
+    
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() <= 200
+        && data.createdAt == request.time
+        && (data.keys().size() <= 5);
+    }
+
+    function isValidSongProject(data) {
+      return data.keys().hasAll(['id', 'title', 'theme', 'style', 'aspectRatio', 'segments', 'createdAt', 'ownerId'])
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() <= 200
+        && data.theme is string && data.theme.size() <= 1000
+        && data.style is string && data.style.size() <= 50
+        && data.aspectRatio in ['16:9', '9:16']
+        && data.segments is list && data.segments.size() <= 10
+        && (data.visuals == null || (data.visuals is list && data.visuals.size() <= 10))
+        && data.createdAt is timestamp
+        && (data.keys().size() <= 12);
+    }
+
+    // --- Matches ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserProfile(incoming());
+      allow update: if isOwner(userId) 
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL'])
+        && incoming().uid == existing().uid;
+    }
+
+    match /projects/{projectId} {
+      allow get: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidSongProject(incoming());
+      allow update: if isSignedIn() 
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && (
+          // Action: Rename
+          incoming().diff(existing()).affectedKeys().hasOnly(['title'])
+        );
+      allow delete: if isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+  }
+}
